@@ -50,8 +50,12 @@
     .legend { display: flex; gap: .7rem 1.2rem; flex-wrap: wrap; list-style: none; padding: 0; font-size: .9rem; }
     .legend li { display: flex; align-items: center; gap: .4rem; }
     .swatch { width: 1.5rem; border-top: 3px solid; }
-    #chart { min-height: 320px; }
-    #chart svg { display: block; width: 100%; height: 340px; }
+    .line-chart { min-height: 320px; }
+    .line-chart svg { display: block; width: 100%; height: 340px; }
+    .month-checkboxes { display: flex; flex-wrap: wrap; gap: .5rem; border: 1px solid #cad6e2; border-radius: 5px; padding: .75rem; margin: 1rem 0; }
+    .month-checkboxes legend { font-size: .9rem; padding: 0 .3rem; }
+    .month-choice { display: inline-flex; align-items: center; gap: .4rem; flex: 0 0 auto; padding: .3rem .5rem; cursor: pointer; }
+    .month-choice input { width: 1.1rem; height: 1.1rem; accent-color: #0c5bb4; }
     #chart-note { margin-top: .5rem; }
     .switch-label { display: inline-flex; align-items: center; gap: .5rem; font-size: .9rem; margin-bottom: .6rem; }
     .switch-label input { width: 1.1rem; height: 1.1rem; accent-color: #0c5bb4; }
@@ -95,6 +99,15 @@
           <div class="scroll" id="category-shares"></div>
         </section>
       </div>
+      <section class="panel" aria-labelledby="yearly-title">
+        <h2 id="yearly-title">Calendar-month submissions by year</h2>
+        <p class="caption">Compare total submissions for the same calendar month across years in the selected period. Check or uncheck a month to update the chart.</p>
+        <fieldset class="month-checkboxes" id="yearly-months"><legend>Calendar months</legend></fieldset>
+        <ul class="legend" id="yearly-legend" aria-label="Displayed calendar months"></ul>
+        <div class="line-chart" id="yearly-chart"></div>
+        <p class="caption">Each line follows one calendar month, with years on the horizontal axis. Missing months and months outside the selected period leave gaps. Hover over a point for its exact count.</p>
+        <details><summary>Yearly values for the displayed months</summary><div class="scroll" id="yearly-values"></div></details>
+      </section>
       <section class="panel" aria-labelledby="graph-title">
         <h2 id="graph-title">Monthly submissions by subcategory</h2>
         <label class="switch-label"><input type="checkbox" id="average-authors">Average authors</label>
@@ -103,7 +116,7 @@
         <button class="big-show" id="show-graph" type="button">SHOW</button>
         <p class="caption" id="selection-status" role="status"></p>
         <ul class="legend" id="legend" aria-label="Displayed subcategories"></ul>
-        <div id="chart"></div>
+        <div class="line-chart" id="chart"></div>
         <p class="caption" id="chart-note">Lines interpolate the actual monthly counts smoothly. Missing months leave gaps. Hover over a point for its exact count.</p>
         <details><summary>Monthly values for the displayed lines</summary><div class="scroll" id="graph-values"></div></details>
       </section>
@@ -146,6 +159,10 @@
     let analysis = null;
     let renderedCategories = [];
     const selectedCategories = new Set();
+    const monthNames = ['January', 'February', 'March', 'April', 'May', 'June',
+      'July', 'August', 'September', 'October', 'November', 'December'];
+    const selectedMonths = new Set(monthNames.map((_, index) => index));
+    const colorForMonth = index => `hsl(${(index * 137.508 + 210) % 360} 68% 38%)`;
     const mathNames = {
       AC: 'Commutative Algebra', AG: 'Algebraic Geometry', AP: 'Analysis of PDEs', AT: 'Algebraic Topology',
       CA: 'Classical Analysis and ODEs', CO: 'Combinatorics', CT: 'Category Theory', CV: 'Complex Variables',
@@ -173,7 +190,7 @@
     function setBusy(value) {
       busy = value;
       for (const id of ['from', 'to', 'show']) {
-        $(id).disabled = value || !data?.manifest?.months.length;
+        $(id).disabled = value || !$('from').options.length;
       }
     }
     function updateLabels() {
@@ -214,15 +231,20 @@
         window.arxivData = data;
         status('Reading available months…');
         const manifest = await data.loadIndex();
-        if (!manifest.months.length) {
-          $('coverage').textContent = 'No monthly snapshots available in data/arxiv.';
-          status('Run make fetch-metadata, then reload this page.');
+        const now = new Date();
+        const currentMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+        // Only offer completed calendar months, even when a provisional
+        // snapshot for the current month is already present in the index.
+        const availableMonths = manifest.months.filter(item => item.month < currentMonth);
+        if (!availableMonths.length) {
+          $('coverage').textContent = 'No completed monthly snapshots available in data/arxiv.';
+          status('Run make fetch-metadata for completed months, then reload this page.');
           return;
         }
-        const first = manifest.months[0].month;
-        const last = manifest.months.at(-1).month;
+        const first = availableMonths[0].month;
+        const last = availableMonths.at(-1).month;
         const months = calendarMonths(first, last);
-        const indexed = new Set(manifest.months.map(item => item.month));
+        const indexed = new Set(availableMonths.map(item => item.month));
         for (const month of months) if (!indexed.has(month)) missing.add(month);
         for (const id of ['from', 'to']) {
           $(id).replaceChildren(...months.map(month => new Option(month, month)));
@@ -230,7 +252,7 @@
         $('from').value = first;
         $('to').value = last;
         updateLabels();
-        $('coverage').textContent = `${first} to ${last} · Query: ${manifest.months[0].query || 'all arXiv categories'}`;
+        $('coverage').textContent = `${first} to ${last} · Query: ${availableMonths[0].query || 'all arXiv categories'} · Completed calendar months only (before ${currentMonth}).`;
         status('Select a period. Both endpoint months are included.');
         window.dispatchEvent(new CustomEvent('arxiv:index', { detail: manifest }));
       } catch (error) {
@@ -289,8 +311,6 @@
     function renderMonthlyTable() {
       if (!analysis) return;
       const combined = $('combine-years').checked;
-      const monthNames = ['January', 'February', 'March', 'April', 'May', 'June',
-        'July', 'August', 'September', 'October', 'November', 'December'];
       const headers = combined ? ['Month', 'Articles', 'Mean/month', 'Share', 'Months available'] : ['Month', 'Articles', 'Share'];
       $('monthly-head').replaceChildren();
       for (const text of headers) { const cell = document.createElement('th'); cell.scope = 'col'; cell.textContent = text; $('monthly-head').append(cell); }
@@ -379,6 +399,7 @@
         $('category-toggles').append(button);
       }
       $('analysis').hidden = false;
+      renderYearlyChart();
       applyGraphSelection();
     }
     function svgElement(tag, attrs = {}, text) {
@@ -410,6 +431,71 @@
         path += ` C${x + dx},${y + tangents[i] * dx} ${nextX - dx},${nextY - tangents[i + 1] * dx} ${nextX},${nextY}`;
       }
       return path;
+    }
+    function renderYearlyChart() {
+      if (!analysis) return;
+      const selected = [...selectedMonths].sort((a, b) => a - b);
+      const years = [...new Set(analysis.months.map(item => item.month.slice(0, 4)))];
+      const counts = new Map(analysis.months.map(item => [item.month, item.count]));
+      const countFor = (year, month) => counts.get(`${year}-${String(month + 1).padStart(2, '0')}`) ?? null;
+      $('yearly-legend').replaceChildren();
+      for (const month of selected) {
+        const item = document.createElement('li');
+        const swatch = document.createElement('span'); swatch.className = 'swatch'; swatch.style.borderColor = colorForMonth(month);
+        item.append(swatch, document.createTextNode(monthNames[month].slice(0, 3)));
+        $('yearly-legend').append(item);
+      }
+      const rows = years.map(year => [year, ...selected.map(month => {
+        const key = `${year}-${String(month + 1).padStart(2, '0')}`;
+        return !counts.has(key) ? 'Outside selected period' : counts.get(key) === null ? 'Missing' : formatCount(counts.get(key));
+      })]);
+      $('yearly-values').replaceChildren(makeTable(['Year', ...selected.map(month => monthNames[month])], rows));
+      const container = $('yearly-chart'); container.replaceChildren();
+      if (!selected.length) { container.textContent = 'Check at least one calendar month to display its submissions by year.'; return; }
+      const values = years.flatMap(year => selected.map(month => countFor(year, month))).filter(value => value !== null);
+      if (!values.length) { container.textContent = 'No monthly data is available for the checked months in this period.'; return; }
+      const width = Math.max(280, container.clientWidth), height = 340;
+      const left = 60, right = 18, top = 24, bottom = 54;
+      const plotWidth = width - left - right, plotHeight = height - top - bottom;
+      const maximum = Math.max(0, ...values);
+      const rawStep = Math.max(1, maximum / 4), power = 10 ** Math.floor(Math.log10(rawStep));
+      const step = [1, 2, 5, 10].find(value => value * power >= rawStep) * power;
+      const ceiling = Math.max(step, Math.ceil(maximum / step) * step);
+      const x = index => left + (years.length === 1 ? plotWidth / 2 : index * plotWidth / (years.length - 1));
+      const y = count => top + plotHeight * (1 - count / ceiling);
+      const svg = svgElement('svg', { viewBox: `0 0 ${width} ${height}`, role: 'img', 'aria-label': 'Total submissions by year for checked calendar months' });
+      svg.append(svgElement('title', {}, `Calendar-month submissions by year: ${selected.map(month => monthNames[month]).join(', ')}`));
+      svg.append(svgElement('text', { x: left, y: 14, fill: '#50657c', 'font-size': 13 }, 'Submissions'));
+      for (let value = 0; value <= ceiling; value += step) {
+        svg.append(svgElement('line', { x1: left, y1: y(value), x2: width - right, y2: y(value), stroke: '#dce5ee' }));
+        svg.append(svgElement('text', { x: left - 9, y: y(value) + 5, 'text-anchor': 'end', fill: '#50657c', 'font-size': 14 }, formatCount(value)));
+      }
+      const tickEvery = Math.max(1, Math.ceil(years.length / Math.max(2, Math.floor(plotWidth / 60))));
+      for (const [index, year] of years.entries()) {
+        if (index % tickEvery !== 0 && index !== years.length - 1) continue;
+        if (index !== years.length - 1 && years.length - 1 - index < tickEvery * .75) continue;
+        svg.append(svgElement('text', { x: x(index), y: height - 24, 'text-anchor': index === 0 ? 'start' : index === years.length - 1 ? 'end' : 'middle', fill: '#50657c', 'font-size': 14 }, year));
+      }
+      for (const month of selected) {
+        const color = colorForMonth(month); let segment = [];
+        const drawSegment = () => {
+          if (segment.length > 1) svg.append(svgElement('path', { d: smoothPath(segment), fill: 'none', stroke: color, 'stroke-width': 2.5, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
+          segment = [];
+        };
+        for (const [index, year] of years.entries()) {
+          const count = countFor(year, month);
+          if (count === null) { drawSegment(); continue; }
+          segment.push([x(index), y(count)]);
+        }
+        drawSegment();
+        for (const [index, year] of years.entries()) {
+          const count = countFor(year, month);
+          if (count === null) continue;
+          const point = svgElement('circle', { cx: x(index), cy: y(count), r: 3, fill: color, stroke: 'white', 'stroke-width': 1 });
+          point.append(svgElement('title', {}, `${monthNames[month]} ${year}: ${formatCount(count)} submissions`)); svg.append(point);
+        }
+      }
+      container.append(svg);
     }
     function applyGraphSelection() {
       renderedCategories = [...selectedCategories].sort();
@@ -510,9 +596,19 @@
     $('show-graph').addEventListener('click', () => { if (analysis) applyGraphSelection(); });
     $('combine-years').addEventListener('change', renderMonthlyTable);
     $('average-authors').addEventListener('change', updateGraphMetric);
+    for (const [index, month] of monthNames.entries()) {
+      const label = document.createElement('label'); label.className = 'month-choice';
+      const checkbox = document.createElement('input'); checkbox.type = 'checkbox'; checkbox.checked = true;
+      checkbox.setAttribute('aria-label', month); checkbox.value = String(index + 1);
+      checkbox.addEventListener('change', () => {
+        if (checkbox.checked) selectedMonths.add(index); else selectedMonths.delete(index);
+        renderYearlyChart();
+      });
+      label.append(checkbox, document.createTextNode(month.slice(0, 3))); $('yearly-months').append(label);
+    }
     let resizeTimer;
-    window.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(renderGraph, 100); });
+    window.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => { renderGraph(); renderYearlyChart(); }, 100); });
     initialize();
   </script>
-</body>
+</body> 
 </html>

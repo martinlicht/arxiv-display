@@ -9,9 +9,10 @@ No JavaScript frameworks, package installation, database, or build step are requ
 
 ## Features
 
-- Select an inclusive range of months from the available data.
+- Select an inclusive range of completed months from the available data; the current calendar month is always excluded.
 - Show total submissions and monthly counts with percentages.
 - Combine years to compare calendar months, such as May versus June.
+- Check January–December to compare each calendar month's total submissions across years.
 - Show the relative proportions of primary categories.
 - Toggle mathematics subcategories and plot monthly submission counts.
 - Switch the graph to average authors per article.
@@ -46,7 +47,7 @@ make serve
 
 Open <http://localhost:8000>.
 
-The default download covers the current calendar year and the previous two calendar years, through the current month. The current month is incomplete.
+The default download covers the current calendar year and the previous two calendar years, through the current month. The website excludes the current calendar month from its date selectors, even if a provisional snapshot is present, using the browser's local date.
 
 Choose the start and end months, then press **SHOW**. Select subcategory buttons and press the graph's **SHOW** button to update its lines.
 
@@ -154,6 +155,12 @@ Monthly percentages use the total number of articles in the loaded range.
 
 The table shows pooled counts, mean submissions per available month, percentages, and coverage. Missing snapshots are excluded from the mean rather than counted as zero.
 
+### Calendar months across years
+
+**Calendar-month submissions by year** plots one line per checked calendar month, with years on the horizontal axis and total submissions on the vertical axis. All twelve months are checked initially; checking or unchecking a month updates the chart immediately.
+
+The chart uses the selected period. Missing snapshots and months outside that period leave gaps. Hover over a point or open the values table to read exact counts.
+
 ### Authors
 
 **Average authors** plots the arithmetic mean of valid author counts for each category and month. Actual counts above five are used in this calculation.
@@ -166,7 +173,7 @@ Snapshots created by an older fetcher may lack `author_count`. Refresh the relev
 
 ### Missing months
 
-The date selectors include every month between the earliest and latest indexed months, including gaps.
+The date selectors include every month between the earliest and latest indexed completed months, including gaps. The current calendar month is never offered, whether or not it has an indexed snapshot.
 
 Missing snapshots are reported explicitly. They contribute neither zero submissions nor zero authors, and graph lines break at those months.
 
