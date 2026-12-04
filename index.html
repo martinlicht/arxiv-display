@@ -196,7 +196,7 @@
     function updateLabels() {
       for (const id of ['from', 'to']) {
         for (const option of $(id).options) {
-          option.textContent = option.value + (missing.has(option.value) ? ' (missing)' : '');
+          option.textContent = option.value + (missing.has(option.value) ? ' (unavailable)' : '');
         }
       }
     }
@@ -211,7 +211,7 @@
         let loader;
         try {
           loader = await Promise.race([
-            import('./data-loader.mjs?v=20261008-7'),
+            import('./data-loader.mjs?v=20261204-1'),
             new Promise((_, reject) => {
               timer = setTimeout(() => reject(new Error('Loading data-loader.mjs timed out.')), 15000);
             })
@@ -283,14 +283,16 @@
         $('result-period').textContent = `${from} to ${to} · ${summary.loadedMonths} of ${summary.months.length} months available`;
         $('total').textContent = summary.loadedMonths ? formatCount(summary.total) : 'Unavailable';
         $('missing').textContent = summary.missingMonths.length
-          ? `Missing months: ${summary.missingMonths.join(', ')}. Their submissions are unknown and excluded from the total.`
+          ? `Unavailable months (missing, unreadable or incomplete): ${summary.missingMonths.join(', ')}. Their submissions are unknown and excluded from the total.`
           : 'All months in the selected period are available.';
         $('result').hidden = false;
         analysis = summary;
         renderAnalysis();
         window.arxivSummary = summary;
         window.dispatchEvent(new CustomEvent('arxiv:summary', { detail: summary }));
-        status('Done.');
+        status(summary.missingMonths.length
+          ? summary.loadedMonths ? 'Done. Showing the available months.' : 'No usable monthly snapshots in the selected period. Try another period.'
+          : 'Done.');
       } catch (error) { status(error.message, true); }
       finally { setBusy(false); }
     });

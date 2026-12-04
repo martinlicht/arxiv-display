@@ -175,7 +175,7 @@ Snapshots created by an older fetcher may lack `author_count`. Refresh the relev
 
 The date selectors include every month between the earliest and latest indexed completed months, including gaps. The current calendar month is never offered, whether or not it has an indexed snapshot.
 
-Missing snapshots are reported explicitly. They contribute neither zero submissions nor zero authors, and graph lines break at those months.
+Missing, unreadable, or incomplete snapshots are reported as unavailable. If an unpacked copy fails, the website tries the indexed gzip copy before skipping that month. Files with invalid submissions or a paper count that differs from the index are excluded in full. The remaining months still appear in the tables and graphs; unavailable months contribute neither zero submissions nor zero authors, and graph lines break at those months. If no selected months can be loaded, the page reports that no usable snapshots are available and allows another selection.
 
 ## Repository structure
 

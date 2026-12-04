@@ -48,6 +48,49 @@ const monthPattern = /^\d{4}-(0[1-9]|1[0-2])$/;
 // arxiv.org/category_taxonomy: express official aliases as math codes.
 const mathAliases = { 'cs.IT': 'math.IT', 'math-ph': 'math.MP', 'cs.NA': 'math.NA', 'stat.TH': 'math.ST' };
 
+// Build each month's statistics separately so a rejected file contributes
+// neither partial counts nor IDs that could invalidate a later snapshot.
+function summarizeSnapshot(snapshot, item, seen) {
+  const month = item.month;
+  if (!snapshot || snapshot.schema_version !== 1 || snapshot.month !== month ||
+      snapshot.query !== item.query || !Array.isArray(snapshot.papers) ||
+      snapshot.papers.length !== item.count) {
+    throw new Error(`Incomplete or malformed snapshot for ${month}.`);
+  }
+  const ids = new Set();
+  const categories = Object.create(null);
+  const authorStats = Object.create(null);
+  const authorsByCategory = Object.create(null);
+  let unknownAuthorCounts = 0;
+  for (const paper of snapshot.papers) {
+    if (!paper || typeof paper.id !== 'string' || !paper.id ||
+        seen.has(paper.id) || ids.has(paper.id) ||
+        typeof paper.submitted !== 'string' || !paper.submitted.startsWith(month + '-')) {
+      throw new Error(`Invalid submission or duplicate ID in ${month}.`);
+    }
+    ids.add(paper.id);
+    const primary = typeof paper.primary_category === 'string' && paper.primary_category.trim()
+      ? paper.primary_category.trim() : 'Unclassified';
+    const category = mathAliases[primary] || primary;
+    categories[category] = (categories[category] || 0) + 1;
+    const authorRow = authorsByCategory[category] ??= { counts: [0, 0, 0, 0, 0], unknown: 0 };
+    const authorCount = paper.author_count ?? (Array.isArray(paper.authors) ? paper.authors.length : null);
+    const stats = authorStats[category] ??= { sum: 0, known: 0, unknown: 0 };
+    if (Number.isSafeInteger(authorCount) && authorCount >= 1) {
+      authorRow.counts[Math.min(authorCount, 5) - 1]++;
+      stats.sum += authorCount;
+      stats.known++;
+      if (!Number.isSafeInteger(stats.sum)) throw new Error('Author count sum is too large.');
+    } else {
+      authorRow.unknown++;
+      unknownAuthorCounts++;
+      stats.unknown++;
+    }
+  }
+  return { month, count: snapshot.papers.length, categories, authorStats,
+    authorsByCategory, unknownAuthorCounts };
+}
+
 // Include gaps: a missing snapshot does not remove a calendar month.
 export function calendarMonths(from, to) {
   if (!monthPattern.test(from) || !monthPattern.test(to) || from > to) {
@@ -163,11 +206,11 @@ export class ArxivDataset {
     return records;
   }
 
-  /** Read actual files to sum monthly submissions. Missing files are reported,
-   * not counted as zero; corrupt files and HTTP errors other than 404 fail.
+  /** Read actual files to sum monthly submissions. Missing, unreadable or
+   * incomplete months are reported as unavailable, not counted as zero.
    * Returns total, monthly counts, primary-category counts and missing months.
    * With retainRecords: true, also sets this.records after a successful read.
-   * Does not trust stale index counts or caches.
+   * Reads fresh files and checks their completeness against the index.
    */
   async summarize({ from, to, signal, retainRecords = false, onProgress = () => {} } = {}) {
     if (!this.manifest) await this.loadIndex({ signal });
@@ -191,50 +234,40 @@ export class ArxivDataset {
       signal?.throwIfAborted();
       const item = items.get(month);
       let snapshot;
+      let monthSummary;
       if (item) {
         for (const filename of [item.unpacked, item.packed].filter(Boolean)) {
           try {
-            snapshot = await readJSON(new URL(filename, this.directory), signal);
+            const candidate = await readJSON(new URL(filename, this.directory), signal);
+            monthSummary = summarizeSnapshot(candidate, item, seen);
+            snapshot = candidate;
             break;
-          } catch (error) { if (error.status !== 404) throw error; }
+          } catch (error) {
+            // Try the other copy, or continue to the next month. User-requested
+            // cancellation must still stop the entire operation.
+            signal?.throwIfAborted();
+          }
         }
       }
-      if (snapshot !== undefined) {
-        if (!snapshot || snapshot.schema_version !== 1 || snapshot.month !== month ||
-            snapshot.query !== item.query || !Array.isArray(snapshot.papers)) {
-          throw new Error(`Malformed snapshot for ${month}.`);
+      if (monthSummary) {
+        const { authorsByCategory: monthAuthors, unknownAuthorCounts: monthUnknown,
+          ...monthData } = monthSummary;
+        for (const [category, count] of Object.entries(monthData.categories)) {
+          categoryTotals[category] = (categoryTotals[category] || 0) + count;
         }
-        const categories = Object.create(null);
-        const authorStats = Object.create(null);
+        for (const [category, row] of Object.entries(monthAuthors)) {
+          const combined = authorsByCategory[category] ??= { counts: [0, 0, 0, 0, 0], unknown: 0 };
+          row.counts.forEach((count, index) => { combined.counts[index] += count; });
+          combined.unknown += row.unknown;
+        }
+        unknownAuthorCounts += monthUnknown;
         for (const paper of snapshot.papers) {
-          if (typeof paper.id !== 'string' || !paper.id || seen.has(paper.id) ||
-              typeof paper.submitted !== 'string' || !paper.submitted.startsWith(month + '-')) {
-            throw new Error(`Invalid submission or duplicate ID in ${month}.`);
-          }
           seen.add(paper.id);
-          const primary = typeof paper.primary_category === 'string' && paper.primary_category.trim()
-            ? paper.primary_category.trim() : 'Unclassified';
-          const category = mathAliases[primary] || primary;
-          categories[category] = (categories[category] || 0) + 1;
-          categoryTotals[category] = (categoryTotals[category] || 0) + 1;
-          const authorRow = authorsByCategory[category] ??= { counts: [0, 0, 0, 0, 0], unknown: 0 };
-          const authorCount = paper.author_count ?? (Array.isArray(paper.authors) ? paper.authors.length : null);
-          const stats = authorStats[category] ??= { sum: 0, known: 0, unknown: 0 };
-          if (Number.isSafeInteger(authorCount) && authorCount >= 1) {
-            authorRow.counts[Math.min(authorCount, 5) - 1]++;
-            stats.sum += authorCount;
-            stats.known++;
-            if (!Number.isSafeInteger(stats.sum)) throw new Error('Author count sum is too large.');
-          } else {
-            authorRow.unknown++;
-            unknownAuthorCounts++;
-            stats.unknown++;
-          }
           if (retainRecords) records.push(paper);
         }
         total += snapshot.papers.length;
         if (!Number.isSafeInteger(total)) throw new Error('Submission count is too large.');
-        months.push({ month, count: snapshot.papers.length, categories, authorStats });
+        months.push(monthData);
       } else {
         months.push({ month, count: null, categories: null, authorStats: null });
       }
