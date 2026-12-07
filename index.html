@@ -111,6 +111,7 @@
       <section class="panel" aria-labelledby="graph-title">
         <h2 id="graph-title">Monthly submissions by subcategory</h2>
         <label class="switch-label"><input type="checkbox" id="average-authors">Average authors</label>
+        <label class="switch-label"><input type="checkbox" id="relative-growth">Percentage view (start = 100%)</label>
         <p class="caption">Toggle mathematics subcategories, then press SHOW. Button counts cover the loaded period.</p>
         <div class="toggles" id="category-toggles" role="group" aria-label="Mathematics subcategories"></div>
         <button class="big-show" id="show-graph" type="button">SHOW</button>
@@ -155,9 +156,11 @@
     const $ = id => document.getElementById(id);
     const formatCount = n => new Intl.NumberFormat().format(n);
     const formatAverage = n => new Intl.NumberFormat(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(n);
+    const formatRelative = n => new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format(n) + '%';
     let data, calendarMonths, groupCalendarMonths;
     let analysis = null;
     let renderedCategories = [];
+    const graphBaselines = new Map();
     const selectedCategories = new Set();
     const monthNames = ['January', 'February', 'March', 'April', 'May', 'June',
       'July', 'August', 'September', 'October', 'November', 'December'];
@@ -511,23 +514,49 @@
       }
       updateGraphMetric();
     }
-    function graphValue(item, code) {
+    function graphMetricValue(item, code) {
       if (item.count === null) return null;
       if (!$('average-authors').checked) return item.categories[code] || 0;
       const stats = item.authorStats?.[code];
       return stats?.known ? stats.sum / stats.known : null;
     }
+    function graphValue(item, code) {
+      const value = graphMetricValue(item, code);
+      if (!$('relative-growth').checked || value === null) return value;
+      const baseline = graphBaselines.get(code);
+      // Zero cannot be a denominator. Start the line at its first positive
+      // observation, keeping earlier months and missing observations as gaps.
+      return baseline && item.month >= baseline.month ? 100 * value / baseline.value : null;
+    }
     function updateGraphMetric() {
       if (!analysis) return;
       const average = $('average-authors').checked;
-      $('graph-title').textContent = average ? 'Average authors by subcategory' : 'Monthly submissions by subcategory';
-      $('chart-note').textContent = average
+      const relative = $('relative-growth').checked;
+      graphBaselines.clear();
+      if (relative) {
+        for (const code of renderedCategories) {
+          const first = analysis.months.find(item => graphMetricValue(item, code) > 0);
+          if (first) graphBaselines.set(code, { month: first.month, value: graphMetricValue(first, code) });
+        }
+      }
+      const title = average ? 'Average authors by subcategory' : 'Monthly submissions by subcategory';
+      $('graph-title').textContent = title + (relative ? ' (start = 100%)' : '');
+      $('chart-note').textContent = relative
+        ? `Each category's first available positive ${average ? 'mean author count' : 'submission count'} in the selected period is 100%. Later values show its relative size (150% = 50% growth). Missing values and months before that starting value leave gaps. Hover over a point for its value and starting month.`
+        : average
         ? 'Monthly means use articles with known author counts. Months without usable counts leave gaps. Hover over a point for the mean and sample size. Lines interpolate these means smoothly.'
         : 'Lines interpolate the actual monthly counts smoothly. Missing months leave gaps. Hover over a point for its exact count.';
+      const withoutBaseline = renderedCategories.filter(code => !graphBaselines.has(code));
+      if (relative && withoutBaseline.length) {
+        $('chart-note').textContent += ` No positive starting value for: ${withoutBaseline.join(', ')}.`;
+      }
       const rows = analysis.months.map(item => [item.month, ...renderedCategories.map(code => {
         const value = graphValue(item, code);
         if (item.count === null) return 'Missing';
+        if (relative && !graphBaselines.has(code)) return 'No positive starting value';
+        if (relative && item.month < graphBaselines.get(code).month) return 'Before starting value';
         if (value === null) return 'Unknown';
+        if (relative) return formatRelative(value);
         return average ? `${formatAverage(value)} (n=${item.authorStats[code].known})` : formatCount(value);
       })]);
       $('graph-values').replaceChildren(makeTable(['Month', ...renderedCategories], rows));
@@ -538,26 +567,36 @@
       const container = $('chart'); container.replaceChildren();
       if (!renderedCategories.length) { container.textContent = 'Select at least one subcategory and press SHOW.'; return; }
       if (!analysis.loadedMonths) { container.textContent = 'No monthly data is available in this period.'; return; }
+      const relative = $('relative-growth').checked;
       const width = Math.max(280, container.clientWidth), height = 340;
-      const left = 60, right = 18, top = 24, bottom = 54;
+      const left = relative ? 76 : 60, right = 18, top = 24, bottom = 54;
       const plotWidth = width - left - right, plotHeight = height - top - bottom;
       const months = analysis.months;
       const average = $('average-authors').checked;
       const values = months.flatMap(item => renderedCategories.map(code => graphValue(item, code))).filter(value => value !== null);
-      if (!values.length) { container.textContent = 'No known author counts for the displayed subcategories in this period.'; return; }
+      if (!values.length) {
+        container.textContent = relative ? 'No positive starting values for the displayed subcategories in this period.'
+          : 'No known author counts for the displayed subcategories in this period.';
+        return;
+      }
       const maximum = Math.max(0, ...values);
-      const rawStep = Math.max(average ? .25 : 1, maximum / 4), power = 10 ** Math.floor(Math.log10(rawStep));
+      const minimumStep = average && !relative ? .25 : 1;
+      const rawStep = Math.max(minimumStep, maximum / 4), power = 10 ** Math.floor(Math.log10(rawStep));
       const factor = [1, 2, 5, 10].find(value => value * power >= rawStep);
-      const step = Math.max(average ? .25 : 1, factor * power), ceiling = Math.max(step, Math.ceil(maximum / step) * step);
+      const step = Math.max(minimumStep, factor * power), ceiling = Math.max(step, Math.ceil(maximum / step) * step);
       const x = i => left + (months.length === 1 ? plotWidth / 2 : i * plotWidth / (months.length - 1));
       const y = n => top + plotHeight * (1 - n / ceiling);
-      const title = average ? 'Average authors per article' : 'Monthly submissions';
+      const title = (average ? 'Average authors per article' : 'Monthly submissions') + (relative ? ' (start = 100%)' : '');
       const svg = svgElement('svg', { viewBox: `0 0 ${width} ${height}`, role: 'img', 'aria-label': `${title} by selected mathematics primary category` });
       svg.append(svgElement('title', {}, `${title}: ${renderedCategories.join(', ')}`));
-      svg.append(svgElement('text', { x: left, y: 14, fill: '#50657c', 'font-size': 13 }, average ? 'Authors / article' : 'Submissions'));
+      svg.append(svgElement('text', { x: left, y: 14, fill: '#50657c', 'font-size': 13 }, relative ? 'Relative size (start = 100%)' : average ? 'Authors / article' : 'Submissions'));
       for (let value = 0; value <= ceiling; value += step) {
         svg.append(svgElement('line', { x1: left, y1: y(value), x2: width - right, y2: y(value), stroke: '#dce5ee' }));
-        svg.append(svgElement('text', { x: left - 9, y: y(value) + 5, 'text-anchor': 'end', fill: '#50657c', 'font-size': 14 }, formatCount(value)));
+        svg.append(svgElement('text', { x: left - 9, y: y(value) + 5, 'text-anchor': 'end', fill: '#50657c', 'font-size': 14 }, relative ? formatRelative(value) : formatCount(value)));
+      }
+      if (relative) {
+        const baseline = svgElement('line', { x1: left, y1: y(100), x2: width - right, y2: y(100), stroke: '#50657c', 'stroke-dasharray': '5 4' });
+        baseline.append(svgElement('title', {}, 'Starting value: 100%')); svg.append(baseline);
       }
       const tickEvery = Math.max(1, Math.ceil(months.length / Math.max(2, Math.floor(plotWidth / 94))));
       for (let i = 0; i < months.length; i++) {
@@ -589,7 +628,13 @@
           const value = graphValue(item, code);
           if (value === null) continue;
           const point = svgElement('circle', { cx: x(i), cy: y(value), r: 3, fill: color, stroke: 'white', 'stroke-width': 1 });
-          const detail = average ? `${formatAverage(value)} authors per article (n=${item.authorStats[code].known} known author counts)` : `${formatCount(value)} submissions`;
+          const rawValue = graphMetricValue(item, code);
+          let detail = average ? `${formatAverage(rawValue)} authors per article (n=${item.authorStats[code].known} known author counts)` : `${formatCount(rawValue)} submissions`;
+          if (relative) {
+            const baseline = graphBaselines.get(code);
+            const startingValue = average ? `${formatAverage(baseline.value)} authors per article` : `${formatCount(baseline.value)} submissions`;
+            detail = `${formatRelative(value)} · ${detail} · 100% = ${startingValue} in ${baseline.month}`;
+          }
           point.append(svgElement('title', {}, `${code} · ${item.month}: ${detail}`)); svg.append(point);
         }
       }
@@ -598,6 +643,7 @@
     $('show-graph').addEventListener('click', () => { if (analysis) applyGraphSelection(); });
     $('combine-years').addEventListener('change', renderMonthlyTable);
     $('average-authors').addEventListener('change', updateGraphMetric);
+    $('relative-growth').addEventListener('change', updateGraphMetric);
     for (const [index, month] of monthNames.entries()) {
       const label = document.createElement('label'); label.className = 'month-choice';
       const checkbox = document.createElement('input'); checkbox.type = 'checkbox'; checkbox.checked = true;

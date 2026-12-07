@@ -15,6 +15,7 @@ No JavaScript frameworks, package installation, database, or build step are requ
 - Check January–December to compare each calendar month's total submissions across years.
 - Show the relative proportions of primary categories.
 - Toggle mathematics subcategories and plot monthly submission counts.
+- Switch to a percentage view to compare category growth from a starting value of 100%.
 - Switch the graph to average authors per article.
 - Show author-count distributions by category: 1, 2, 3, 4, and 5+.
 - Color author-count cells from white at 0% to strong pink at 100%.
@@ -160,6 +161,10 @@ The table shows pooled counts, mean submissions per available month, percentages
 **Calendar-month submissions by year** plots one line per checked calendar month, with years on the horizontal axis and total submissions on the vertical axis. All twelve months are checked initially; checking or unchecking a month updates the chart immediately.
 
 The chart uses the selected period. Missing snapshots and months outside that period leave gaps. Hover over a point or open the values table to read exact counts.
+
+### Relative growth
+
+**Percentage view (start = 100%)** on the subcategory chart divides each category's monthly value by its first available positive value in the selected period. For example, 150% means 50% growth from that starting value. The toggle updates the chart, hover values, and values table immediately, and also works with **Average authors**. Missing values remain gaps. If a category starts at zero, its line begins at its first positive value; categories with no positive value cannot be shown in percentage view. Hover over a point to see its starting month and original value.
 
 ### Authors
 
